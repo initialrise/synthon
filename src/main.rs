@@ -19,6 +19,9 @@ fn main() {
         std::process::exit(1);
     });
     let bench = std::env::var_os("SYNTHON_BENCH").is_some();
+    if std::env::var_os("SYNTHON_DETACHED").is_none() && !bench {
+        detach(&args.file, &text);
+    }
     // Parse, load fonts and warm syntect while the window and GL context come up (~70 ms).
     let prep = std::thread::spawn(move || {
         let blocks = parse::parse(&text);
@@ -94,5 +97,40 @@ fn main() {
     if let Err(e) = res {
         eprintln!("synthon: {e}");
         std::process::exit(1);
+    }
+}
+
+/// Re-runs synthon in its own process group, detached from the terminal, then exits so
+/// the shell gets its prompt back and closing it leaves the window open.
+/// Stdin was already consumed, so it is piped to the child.
+fn detach(file: &str, text: &str) -> ! {
+    use std::io::Write;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let exe = std::env::current_exe().unwrap_or_else(|_| "synthon".into());
+    let stdin = if file == "-" {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let spawned = Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env("SYNTHON_DETACHED", "1")
+        .stdin(stdin)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+    match spawned {
+        Ok(mut child) => {
+            if let Some(mut pipe) = child.stdin.take() {
+                let _ = pipe.write_all(text.as_bytes());
+            }
+            std::process::exit(0)
+        }
+        Err(e) => {
+            eprintln!("synthon: could not detach: {e}");
+            std::process::exit(1)
+        }
     }
 }
